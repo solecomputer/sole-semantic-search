@@ -4,6 +4,26 @@ declare(strict_types=1);
 
 namespace SoleSemanticSearch;
 
+                                                     
+interface Search_ClockInterface {
+                                                                                  
+    public function getMicroseconds(): float;
+
+                                                                   
+    public function pause(int $microseconds): void;
+}
+
+final class Search_Clock implements Search_ClockInterface {
+    public function getMicroseconds(): float {
+                                                                    
+        return \hrtime(true) / 1000;
+    }
+
+    public function pause(int $microseconds): void {
+        \usleep($microseconds);
+    }
+}
+
                                                                        
                                                                             
                                                                              
@@ -260,6 +280,20 @@ final class Search_Service implements Search_ServiceInterface {
         1000000,                      
     ];
 
+       
+                                                                             
+                                                                            
+                                                                            
+                                                  
+       
+    private const TIME_BUDGET_US = 10000000;
+
+    private Search_ClockInterface $clock;
+
+    public function __construct(?Search_ClockInterface $clock = null) {
+        $this->clock = $clock ?? new Search_Clock();
+    }
+
     public function isAvailable(): bool {
         return \function_exists('sole_engine_semantic')
             && \function_exists('sole_engine_semantic_enabled')
@@ -279,6 +313,13 @@ final class Search_Service implements Search_ServiceInterface {
     private function doSearch(string $query, int $topK): Search_ResultInterface {
         $payload = \json_encode(['query' => $query, 'top_k' => $topK]);
 
+                                                                             
+        if ($payload === false) {
+            return new Search_Result(false, [], [], Search_FailureReason::EXCEPTION);
+        }
+
+        $deadline = $this->clock->getMicroseconds() + self::TIME_BUDGET_US;
+
         $ticket = \sole_engine_semantic()->submit('sole-semantic-search', 'search', $payload);
 
         if (!$ticket->wasAccepted()) {
@@ -287,16 +328,16 @@ final class Search_Service implements Search_ServiceInterface {
         }
 
         $jobId = $ticket->getJobId();
-        $result = $this->poll($jobId);
+        $result = $this->poll($jobId, $deadline);
 
         if ($result === null) {
             return new Search_Result(false, [], [], Search_FailureReason::POLL_TIMEOUT);
         }
 
         if (!$result->isSuccessful()) {
-                                                                               
+                                                                             
                                                                             
-                                                
+                                                                     
             $reason = $result->isPending()
                 ? Search_FailureReason::POLL_TIMEOUT
                 : $this->failureReasonForEngineError($result->getError(), Search_FailureReason::ENGINE_ERROR);
@@ -324,17 +365,25 @@ final class Search_Service implements Search_ServiceInterface {
     }
 
        
-                                                   
-      
-                                                   
+                                                                         
+                                                                               
        
-    private function poll(string $jobId) {
+    private function poll(string $jobId, float $deadline): ?\SoleEngineReplyStringInterface {
         $semantic = \sole_engine_semantic();
         $lastResult = null;
 
         for ($i = 0; $i < self::MAX_POLL_ATTEMPTS; $i++) {
-            if (self::POLL_DELAYS_US[$i] > 0) {
-                \usleep(self::POLL_DELAYS_US[$i]);
+            $delay = self::POLL_DELAYS_US[$i];
+
+            if ($this->clock->getMicroseconds() + $delay >= $deadline) {
+                break;
+            }
+            if ($delay > 0) {
+                $this->clock->pause($delay);
+                                                                                    
+                if ($this->clock->getMicroseconds() >= $deadline) {
+                    break;
+                }
             }
 
             $lastResult = $semantic->getResult($jobId);
@@ -370,12 +419,15 @@ final class Search_Service implements Search_ServiceInterface {
         $discarded = [];
 
         foreach ($data['hits'] as $hit) {
-            if (!isset($hit['post_id'])) {
+                                                                             
+                                                                              
+                                                              
+            $postId = \is_array($hit) ? ($hit['post_id'] ?? null) : null;
+            if (!\is_int($postId) || $postId <= 0) {
                 $discarded[Search_DiscardReason::MISSING_POST_ID] =
                     ($discarded[Search_DiscardReason::MISSING_POST_ID] ?? 0) + 1;
                 continue;
             }
-            $postId = (int) $hit['post_id'];
 
                                                                               
                                                                               
@@ -405,8 +457,11 @@ final class Search_Service implements Search_ServiceInterface {
             $seenPostIds[$postId] = true;
 
             $postIds[] = $postId;
-            if (isset($hit['score'])) {
-                $scoreMap[$postId] = (float) $hit['score'];
+                                                                                
+                                               
+            $score = $hit['score'] ?? null;
+            if ((\is_int($score) || \is_float($score)) && $score >= 0 && $score <= 1) {
+                $scoreMap[$postId] = (float) $score;
             }
         }
 

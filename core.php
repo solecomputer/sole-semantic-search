@@ -20,6 +20,10 @@ final class Core_Strings {
     public const TRANSLATED_OPTION = 'sole_ss_strings_translated';
     public const TRANSLATION_STATE_OPTION = 'sole_ss_translate';
 
+                                                                            
+                 
+    private const FORMAT_TOKEN = "/%%|%(?:[1-9][0-9]*\\$)?[+\\-]?(?:[ 0]|'.)?[0-9]*(?:\\.[0-9]+)?[bcdeEfFgGosuxX]/";
+
                                      
     private static array $strings = [];
     private static bool $loaded = false;
@@ -82,21 +86,24 @@ final class Core_Strings {
             return false;
         }
 
-        return self::printfPlaceholders($source) === self::printfPlaceholders($translation);
+        if (self::formatTokens($source) !== self::formatTokens($translation)) {
+            return false;
+        }
+
+                                                                              
+                                                                             
+        return \strpos($source, '%') === false
+            || \strpos(\preg_replace(self::FORMAT_TOKEN, '', $translation) ?? '%', '%') === false;
     }
 
                            
-    private static function printfPlaceholders(string $value): array {
+    private static function formatTokens(string $value): array {
         $matches = [];
-        \preg_match_all(
-            "/%(?:[1-9][0-9]*\\$)?[+\\-]?(?:[ 0]|'.)?[0-9]*(?:\\.[0-9]+)?[bcdeEfFgGosuxX]/",
-            $value,
-            $matches
-        );
-        $placeholders = $matches[0] ?? [];
-        \sort($placeholders);
+        \preg_match_all(self::FORMAT_TOKEN, $value, $matches);
+        $tokens = $matches[0] ?? [];
+        \sort($tokens);
 
-        return $placeholders;
+        return $tokens;
     }
 
                                       

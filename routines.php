@@ -19,12 +19,37 @@ interface Routines_DiagnosticOutcomeInterface {
     public function getCredentialAfter(): ?string;
                                                          
     public function getTraceRows(): array;
+    public function getWithheld(): ?int;
 }
 
 interface Routines_DiagnosticTraceRowInterface {
     public function getPosition(): int;
     public function getEntityId(): int;
     public function getScore(): ?float;
+}
+
+                                                                                
+                 
+interface Routines_SearchClauseFilterInterface {
+                               
+    public function limitSearchClause(mixed $search, mixed $query): mixed;
+}
+
+                                                                 
+interface Routines_SearchClauseSlotInterface {
+                                                                                
+    public function isShared(): bool;
+}
+
+                                                                            
+interface Routines_VisitorEligibilityInterface {
+       
+                                                                              
+      
+                            
+                         
+       
+    public function listableWithoutLogin(array $postIds): ?array;
 }
 
                                                                               
@@ -47,6 +72,12 @@ final class Routines_AdminNotice implements Routines_RoutineInterface {
             echo '<div class="notice notice-warning"><p>';
             echo \esc_html(Core_Strings::get('requires_engine'));
             echo '</p></div>';
+            return;
+        }
+
+                                                                          
+                                                             
+        if ($screen instanceof \WP_Screen && $screen->id === 'settings_page_' . Routines_AdminSettings::MENU_SLUG) {
             return;
         }
 
@@ -86,6 +117,9 @@ final class Routines_AdminSettings implements Routines_RoutineInterface {
                                                                   
     public const MENU_SLUG = 'sole-semantic-search-settings';
     private const SETTINGS_GROUP = 'sole_semantic_search_settings_group';
+                                                                               
+                                                                            
+    private const UNSHOWN_SETTINGS_GROUP = 'sole_semantic_search_unshown_settings_group';
     private const SETTINGS_PAGE = 'sole_semantic_search_settings_page';
 
     private Routines_DiagnosticsPanelInterface $diagnostics;
@@ -140,7 +174,7 @@ final class Routines_AdminSettings implements Routines_RoutineInterface {
         );
 
         \register_setting(
-            self::SETTINGS_GROUP,
+            self::UNSHOWN_SETTINGS_GROUP,
             'sole_ss_show_scores',
             [
                 'type' => 'boolean',
@@ -302,7 +336,8 @@ final class Routines_DiagnosticOutcome implements Routines_DiagnosticOutcomeInte
         private ?string $sentQuery,
         private string $credentialBefore,
         private ?string $credentialAfter,
-        private array $traceRows
+        private array $traceRows,
+        private ?int $withheld = null
     ) {}
 
     public function getSiteId(): ?string { return $this->siteId; }
@@ -317,6 +352,7 @@ final class Routines_DiagnosticOutcome implements Routines_DiagnosticOutcomeInte
     public function getCredentialBefore(): string { return $this->credentialBefore; }
     public function getCredentialAfter(): ?string { return $this->credentialAfter; }
     public function getTraceRows(): array { return $this->traceRows; }
+    public function getWithheld(): ?int { return $this->withheld; }
 }
 
                                                                         
@@ -340,13 +376,19 @@ final class Routines_Diagnostics implements Routines_DiagnosticsPanelInterface {
 
     private Search_ServiceInterface $searchService;
     private Routines_SiteIdentityInterface $siteIdentity;
+    private Routines_VisitorEligibilityInterface $eligibility;
+    private Routines_SearchClauseSlotInterface $clauseSlot;
 
     public function __construct(
         ?Search_ServiceInterface $searchService = null,
-        ?Routines_SiteIdentityInterface $siteIdentity = null
+        ?Routines_SiteIdentityInterface $siteIdentity = null,
+        ?Routines_VisitorEligibilityInterface $eligibility = null,
+        ?Routines_SearchClauseSlotInterface $clauseSlot = null
     ) {
         $this->searchService = $searchService ?? new Search_Service();
         $this->siteIdentity = $siteIdentity ?? new Routines_EngineSiteIdentity();
+        $this->eligibility = $eligibility ?? new Routines_VisitorEligibility();
+        $this->clauseSlot = $clauseSlot ?? new Routines_SearchClauseSlot();
     }
 
     public function render(): void {
@@ -413,10 +455,16 @@ final class Routines_Diagnostics implements Routines_DiagnosticsPanelInterface {
                                                        
       
                                                                              
+                                                                            
+                                                                              
+                                                                            
+                                                                                 
+                                                                        
                                                                                
-                                                                            
-                                                                            
-                                                                         
+                                                                             
+                                                                       
+                                                                               
+                                         
       
        
     private function runSelfTest(string $query): Routines_DiagnosticOutcomeInterface {
@@ -471,6 +519,14 @@ final class Routines_Diagnostics implements Routines_DiagnosticsPanelInterface {
                                                                       
             $reason = $result->getFailureReason();
             $key = $reason === null ? 'diag_reason_failed' : 'diag_fail_' . $reason;
+                                                                           
+                                                                          
+                                                        
+            if ($reason === Search_FailureReason::NO_USABLE_HITS
+                && $coordinateCount === 0
+                && \array_sum($discarded) === 0) {
+                $key = 'diag_reason_empty';
+            }
 
             return $this->outcome(
                 $siteId,
@@ -515,19 +571,32 @@ final class Routines_Diagnostics implements Routines_DiagnosticsPanelInterface {
             );
         }
 
+        $listable = $this->eligibility->listableWithoutLogin($postIds);
+        $withheld = $listable === null ? null : \count($postIds) - \count($listable);
+        if ($this->clauseSlot->isShared()) {
+            $reasonKey = 'diag_reason_search_shared';
+        } elseif ($listable === null) {
+            $reasonKey = 'diag_reason_eligibility_failed';
+        } elseif ($listable === []) {
+            $reasonKey = 'diag_reason_withheld';
+        } else {
+            $reasonKey = 'diag_ok';
+        }
+
         return $this->outcome(
             $siteId,
             $validReply,
             $coordinateCount,
             $elapsed,
             \count($postIds),
-            false,
-            'diag_ok',
+            $reasonKey !== 'diag_ok',
+            $reasonKey,
             $discarded,
             $sentQuery,
             $credentialBefore,
             $credentialAfter,
-            $traceRows
+            $traceRows,
+            $withheld
         );
     }
 
@@ -547,7 +616,8 @@ final class Routines_Diagnostics implements Routines_DiagnosticsPanelInterface {
         ?string $sentQuery,
         string $credentialBefore,
         ?string $credentialAfter = null,
-        array $traceRows = []
+        array $traceRows = [],
+        ?int $withheld = null
     ): Routines_DiagnosticOutcomeInterface {
         return new Routines_DiagnosticOutcome(
             $siteId,
@@ -561,7 +631,8 @@ final class Routines_Diagnostics implements Routines_DiagnosticsPanelInterface {
             $sentQuery,
             $credentialBefore,
             $credentialAfter,
-            $traceRows
+            $traceRows,
+            $withheld
         );
     }
 
@@ -608,6 +679,10 @@ final class Routines_Diagnostics implements Routines_DiagnosticsPanelInterface {
             \sprintf(Core_Strings::get('diag_seconds_format'), \number_format($outcome->getElapsed(), 2))
         );
         $this->renderRow(Core_Strings::get('diag_row_returned'), (string) $outcome->getReturned());
+                                                                          
+        if ($outcome->getWithheld() !== null) {
+            $this->renderRow(Core_Strings::get('diag_row_withheld'), (string) $outcome->getWithheld());
+        }
         $this->renderRow(
             Core_Strings::get('diag_row_fellback'),
             Core_Strings::get($outcome->fellBack() ? 'diag_yes' : 'diag_no')
@@ -1288,21 +1363,73 @@ final class Routines_Main implements Routines_RoutineInterface {
     }
 }
 
+                                                                                 
+                                                                                 
+                                                                             
+                                                                 
+final class Routines_SearchClauseSlot implements Routines_SearchClauseSlotInterface {
+    private const HOOK = 'posts_search';
+
+    public function isShared(): bool {
+        global $wp_filter;
+        $hook = $wp_filter[self::HOOK] ?? null;
+        if ($hook === null) {
+            return false;
+        }
+
+                                                                              
+                                                                              
+                        
+        if (!$hook instanceof \WP_Hook) {
+            return true;
+        }
+
+        foreach ($hook->callbacks[PHP_INT_MIN] ?? [] as $registration) {
+            $callback = $registration['function'];
+            if (!\is_array($callback)
+                || !($callback[0] ?? null) instanceof Routines_SearchClauseFilterInterface
+                || ($callback[1] ?? null) !== 'limitSearchClause') {
+                return true;
+            }
+        }
+
+        return false;
+    }
+}
+
                                                                       
-final class Routines_SearchIntercept implements Routines_RoutineInterface {
+final class Routines_SearchIntercept implements Routines_RoutineInterface, Routines_SearchClauseFilterInterface {
     public const STYLE_HANDLE = 'sole-semantic-search-scores';
-    public const STYLE_VERSION = '1.0.0';
+    public const STYLE_VERSION = '1.0.1';
+                                                                                
+                                                                            
+    private const ORDER_BY_RELEVANCE = 'sole_ss_relevance';
 
     private Search_ServiceInterface $searchService;
+    private Routines_VisitorEligibilityInterface $eligibility;
+    private Routines_SearchClauseSlotInterface $clauseSlot;
     private ?Search_ResultInterface $lastResult = null;
+                                              
+    private ?\WP_Query $answeredQuery = null;
 
-    public function __construct(Search_ServiceInterface $searchService) {
+    public function __construct(
+        Search_ServiceInterface $searchService,
+        ?Routines_VisitorEligibilityInterface $eligibility = null,
+        ?Routines_SearchClauseSlotInterface $clauseSlot = null
+    ) {
         $this->searchService = $searchService;
+        $this->eligibility = $eligibility ?? new Routines_VisitorEligibility();
+        $this->clauseSlot = $clauseSlot ?? new Routines_SearchClauseSlot();
     }
 
     public function execute(): void {
         \add_action('pre_get_posts', [$this, 'interceptSearch']);
-        \add_filter('posts_search', [$this, 'suppressSearchSql'], 10, 2);
+                                                                                
+                                     
+        \add_filter('posts_search', [$this, 'limitSearchClause'], PHP_INT_MIN, 2);
+                                                                              
+        \add_filter('posts_search_orderby', [$this, 'appendRelevanceOrder'], PHP_INT_MAX, 2);
+        \add_filter('posts_orderby', [$this, 'prefixRelevanceOrder'], PHP_INT_MIN, 2);
         if ($this->scoresEnabled()) {
             \add_filter('get_the_excerpt', [$this, 'filterExcerpt'], 10, 2);
             \add_action('wp_enqueue_scripts', [$this, 'enqueueScoreStyle']);
@@ -1318,9 +1445,21 @@ final class Routines_SearchIntercept implements Routines_RoutineInterface {
             return;
         }
 
-        $searchTerm = $query->get('s');
+        $rawTerm = $query->get('s');
 
-        if (!\is_string($searchTerm) || $searchTerm === '' || \trim($searchTerm) === '') {
+        if (!\is_string($rawTerm)) {
+            return;
+        }
+
+        $searchTerm = $this->normalizeSearchTerm($rawTerm);
+
+        if (\trim($searchTerm) === '') {
+            return;
+        }
+
+                                                                                
+                                                                              
+        if ($query->get('suppress_filters') || $this->clauseSlot->isShared()) {
             return;
         }
 
@@ -1330,35 +1469,219 @@ final class Routines_SearchIntercept implements Routines_RoutineInterface {
             return;
         }
 
+        $postIds = $result->getPostIds();
+                                                                          
+        $isVisitor = !\is_user_logged_in();
+        if ($isVisitor) {
+            $postIds = $this->eligibility->listableWithoutLogin($postIds);
+                                                                              
+                                                                              
+                                                                                
+                                         
+            if ($postIds === null || $postIds === []) {
+                return;
+            }
+        }
+
         $this->lastResult = $result;
+        $this->answeredQuery = $query;
 
         $resultsPerPage = \get_option('sole_ss_results_per_page', 10);
         if (!\is_numeric($resultsPerPage)) {
             $resultsPerPage = 10;
         }
 
-        $query->set('sole_ss_active', true);
-        $query->set('post__in', $result->getPostIds());
-        $query->set('orderby', 'post__in');
+                                                                      
+                                                                             
+                                                 
+        $query->set('sole_ss_active', \array_values($postIds));
+        $query->set('orderby', self::ORDER_BY_RELEVANCE);
         $query->set('posts_per_page', (int) $resultsPerPage);
+                                                                
+        if ($isVisitor && !$query->get('has_password')) {
+                                                                               
+                                                                              
+                                                                               
+                                                                                
+                                                                                
+                                                               
+                                                                 
+            $query->set('has_password', false);
+        }
     }
 
        
-                                                                        
-                                                                         
-                                                                
-                                                   
+                                                                           
+                                                                            
+                                                                             
+                                                                               
+                                                                             
+                                             
        
-    public function suppressSearchSql(mixed $search, mixed $query): mixed {
+    private function normalizeSearchTerm(string $term): string {
+        $term = \wp_unslash($term);
+        /*
+         * WPORG-REVIEWER-NOTE:
+         * This applies PHP's empty() to the request's "s" parameter, the test WP_Query::parse_search() applies for the main query, the only query handled here, to decide whether the search term still needs URL decoding. A missing, empty or "0" value passes it. Only the result of the test is used: the value in $_GET is not stored, output or passed on. A public search request carries no nonce, and this test changes no data.
+         */
+        if (empty($_GET['s'])) {
+            $term = \urldecode($term);
+        }
+
+        return \str_replace(["\r", "\n"], '', $term);
+    }
+
+       
+                                                                             
+                                                                                
+                                                                                
+                         
+      
+                                                                           
+                                                                             
+                                                                            
+       
+    public function limitSearchClause(mixed $search, mixed $query): mixed {
         if (!\is_string($search) || !$query instanceof \WP_Query) {
             return $search;
         }
 
-        if ($query->get('sole_ss_active')) {
+        $hitIds = $this->hitList($query);
+        if ($hitIds === []) {
+            return $search;
+        }
+
+                                                                   
+                                                                    
+        if ($this->clauseSlot->isShared()) {
+            $this->standAside($query);
+
+            return $search;
+        }
+
+        global $wpdb;
+        $clause = " AND ({$wpdb->posts}.ID IN (" . $this->preparedList($hitIds) . ')) ';
+                                                                          
+        if (!\is_user_logged_in()) {
+            $clause .= " AND ({$wpdb->posts}.post_password = '') ";
+        }
+
+        return $clause;
+    }
+
+       
+                                                                       
+       
+    public function appendRelevanceOrder(mixed $orderby, mixed $query): mixed {
+                                                                        
+        if (!$query instanceof \WP_Query || ($orderby && !\is_string($orderby))) {
+            return $orderby;
+        }
+
+        $terms = $this->relevanceTerms($query);
+        if ($terms === '') {
+            return $orderby;
+        }
+
+                                                                              
+                                                                               
+        return $orderby ? $orderby . ', ' . $terms : $terms;
+    }
+
+       
+                                                                           
+                                                                             
+                       
+       
+    public function prefixRelevanceOrder(mixed $orderby, mixed $query): mixed {
+        if (!\is_string($orderby) || !$query instanceof \WP_Query || !empty($query->get('s'))) {
+            return $orderby;
+        }
+
+        $terms = $this->relevanceTerms($query);
+        if ($terms === '') {
+            return $orderby;
+        }
+
+        return $orderby === '' ? $terms : $terms . ', ' . $orderby;
+    }
+
+       
+                                                                             
+                                                                                
+                                                                                
+               
+      
+                    
+       
+    private function hitList(\WP_Query $query): array {
+        $value = $query->get('sole_ss_active');
+        if (!\is_array($value)) {
+            return [];
+        }
+
+        $hitIds = [];
+        foreach ($value as $item) {
+            if (\is_string($item) && \preg_match('/^[0-9]+$/D', $item) === 1) {
+                $item = (int) $item;
+            }
+            if (!\is_int($item) || $item <= 0) {
+                return [];
+            }
+            $hitIds[] = $item;
+        }
+
+        return $hitIds;
+    }
+
+       
+                                             
+      
+                           
+       
+    private function preparedList(array $hitIds): string {
+        global $wpdb;
+
+        return (string) $wpdb->prepare(\implode(',', \array_fill(0, \count($hitIds), '%d')), ...$hitIds);
+    }
+
+       
+                                                                           
+                                                                             
+       
+    private function relevanceTerms(\WP_Query $query): string {
+        if ($query->get('orderby') !== self::ORDER_BY_RELEVANCE) {
             return '';
         }
 
-        return $search;
+        $hitIds = $this->hitList($query);
+        if ($hitIds === []) {
+            return '';
+        }
+
+        global $wpdb;
+        $position = "FIELD({$wpdb->posts}.ID, " . $this->preparedList($hitIds) . ')';
+
+        return "{$position} = 0, {$position}";
+    }
+
+                                                                             
+                                                                                
+                            
+    private function standAside(\WP_Query $query): void {
+        $query->set('sole_ss_active', false);
+        if ($query->get('orderby') === self::ORDER_BY_RELEVANCE) {
+            $query->set('orderby', '');
+        }
+    }
+
+                                                                     
+                                                                            
+                                                                  
+    private function semanticMatchStands(): bool {
+        return $this->answeredQuery !== null
+            && !$this->answeredQuery->get('suppress_filters')
+            && $this->hitList($this->answeredQuery) !== [];
     }
 
        
@@ -1376,7 +1699,7 @@ final class Routines_SearchIntercept implements Routines_RoutineInterface {
             return $excerpt;
         }
 
-        if ($this->lastResult === null) {
+        if ($this->lastResult === null || !$this->semanticMatchStands()) {
             return $excerpt;
         }
 
@@ -1411,5 +1734,47 @@ final class Routines_SearchIntercept implements Routines_RoutineInterface {
 
     private function scoresEnabled(): bool {
         return \in_array(\get_option('sole_ss_show_scores', '0'), ['1', 1, true], true);
+    }
+}
+
+                                                                                
+                                                                             
+                                                                         
+final class Routines_VisitorEligibility implements Routines_VisitorEligibilityInterface {
+    public function listableWithoutLogin(array $postIds): ?array {
+        try {
+                                                                          
+                                                                              
+                                                 
+            $candidates = \array_values(\array_filter(
+                $postIds,
+                static fn (int $postId): bool => $postId > 0
+            ));
+            if ($candidates === []) {
+                return [];
+            }
+
+                                                                             
+                                                                      
+            \_prime_post_caches($candidates, false, false);
+
+            $listable = [];
+            foreach ($candidates as $postId) {
+                $post = \get_post($postId);
+                                                                           
+                                                                               
+                if ($post instanceof \WP_Post && $post->post_password === '') {
+                    $listable[] = $postId;
+                }
+            }
+
+            return $listable;
+        } catch (\Throwable $failure) {
+                                                                           
+                                                                             
+                                                                          
+                                        
+            return null;
+        }
     }
 }

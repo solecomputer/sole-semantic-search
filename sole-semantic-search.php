@@ -3,7 +3,7 @@
  * Plugin Name:       SOLE Semantic Search
  * Plugin URI:        https://sole.computer/wordpress/semantic-search/
  * Description:       Replaces native WordPress search with SOLE Engine's semantic search.
- * Version:           1.0.0
+ * Version:           1.0.1
  * Requires at least: 6.5
  * Requires PHP:      8.3
  * Author:            Sole Computer
